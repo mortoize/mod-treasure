@@ -1018,8 +1018,7 @@ static bool Treasure_HandleList(ChatHandler* handler, char const* args)
 
     std::ostringstream qy;
     qy << TreasureDatabase::Sql(
-        "SELECT id FROM customs.treasure_chest WHERE quality="
-        " ORDER BY id ASC;";
+        "SELECT id FROM customs.treasure_chest WHERE quality=") << uint32(q) << " ORDER BY id ASC;";
     QueryResult qr = WorldDatabase.Query(qy.str().c_str());
 
     uint32 count = 0;
@@ -1065,8 +1064,7 @@ static bool Treasure_HandleRemove(ChatHandler* handler, char const* args)
     uint32 id = uint32(std::strtoul(s.c_str(), nullptr, 10));
 
     std::string sel = TreasureDatabase::Sql(
-        "SELECT guid FROM customs.treasure_chest WHERE id="
-        ";";
+        "SELECT guid FROM customs.treasure_chest WHERE id=") + std::to_string(id) + ";";
     QueryResult qr = WorldDatabase.Query(sel.c_str());
 
     uint32 guid = 0;
@@ -1081,8 +1079,7 @@ static bool Treasure_HandleRemove(ChatHandler* handler, char const* args)
 
     std::string delGo   = "DELETE FROM gameobject WHERE guid=" + std::to_string(guid) + ";";
     std::string delCust = TreasureDatabase::Sql(
-        "DELETE FROM customs.treasure_chest WHERE id="
-        ";";
+        "DELETE FROM customs.treasure_chest WHERE id=") + std::to_string(id) + ";";
     WorldDatabase.Execute(delGo.c_str());
     WorldDatabase.Execute(delCust.c_str());
 
