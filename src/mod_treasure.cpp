@@ -1,25 +1,26 @@
-#include "ScriptMgr.h"
-#include "Config.h"
 #include "Chat.h"
 #include "ChatCommand.h"
-#include "Player.h"
-#include "WorldSession.h"
-#include "GameObject.h"
-#include "ObjectMgr.h"
-#include "World.h"
+#include "Config.h"
 #include "DatabaseEnv.h"
-#include "Log.h"
-#include "StringFormat.h"
-#include "Map.h"
+#include "GameObject.h"
 #include "GameTime.h"
+#include "Log.h"
+#include "Map.h"
+#include "ObjectMgr.h"
+#include "Player.h"
+#include "ScriptMgr.h"
+#include "StringFormat.h"
+#include "TreasureDatabase.h"
+#include "World.h"
+#include "WorldSession.h"
 
-#include <vector>
 #include <algorithm>
 #include <cctype>
-#include <sstream>
 #include <cmath>
 #include <ctime>
+#include <sstream>
 #include <unordered_map>
+#include <vector>
 
 /* ============================
  * Settings / IDs (constants)
@@ -933,8 +934,8 @@ static bool Treasure_HandleAdd(ChatHandler* handler, char const* args)
 
     {
         std::ostringstream cq;
-        cq << "INSERT INTO `customs`.`treasure_chest` "
-            "(`quality`,`guid`,`map`,`zoneId`,`areaId`,`position_x`,`position_y`,`position_z`,`orientation`,`respawnSecs`,`created_by`) VALUES ("
+        cq << TreasureDatabase::Sql("INSERT INTO `customs`.`treasure_chest` "
+                                    "(`quality`,`guid`,`map`,`zoneId`,`areaId`,`position_x`,`position_y`,`position_z`,`orientation`,`respawnSecs`,`created_by`) VALUES (")
         << uint32(q) << ","
         << guid << ","
         << map << "," << zone << "," << area << ","
@@ -1016,7 +1017,9 @@ static bool Treasure_HandleList(ChatHandler* handler, char const* args)
     }
 
     std::ostringstream qy;
-    qy << "SELECT id FROM customs.treasure_chest WHERE quality=" << uint32(q) << " ORDER BY id ASC;";
+    qy << TreasureDatabase::Sql(
+        "SELECT id FROM customs.treasure_chest WHERE quality="
+        " ORDER BY id ASC;";
     QueryResult qr = WorldDatabase.Query(qy.str().c_str());
 
     uint32 count = 0;
@@ -1061,7 +1064,9 @@ static bool Treasure_HandleRemove(ChatHandler* handler, char const* args)
 
     uint32 id = uint32(std::strtoul(s.c_str(), nullptr, 10));
 
-    std::string sel = "SELECT guid FROM customs.treasure_chest WHERE id=" + std::to_string(id) + ";";
+    std::string sel = TreasureDatabase::Sql(
+        "SELECT guid FROM customs.treasure_chest WHERE id="
+        ";";
     QueryResult qr = WorldDatabase.Query(sel.c_str());
 
     uint32 guid = 0;
@@ -1075,7 +1080,9 @@ static bool Treasure_HandleRemove(ChatHandler* handler, char const* args)
     }
 
     std::string delGo   = "DELETE FROM gameobject WHERE guid=" + std::to_string(guid) + ";";
-    std::string delCust = "DELETE FROM customs.treasure_chest WHERE id=" + std::to_string(id) + ";";
+    std::string delCust = TreasureDatabase::Sql(
+        "DELETE FROM customs.treasure_chest WHERE id="
+        ";";
     WorldDatabase.Execute(delGo.c_str());
     WorldDatabase.Execute(delCust.c_str());
 
@@ -1203,8 +1210,8 @@ static bool Treasure_HandleTp(ChatHandler* handler, char const* args)
 
     uint32 id = uint32(std::strtoul(s.c_str(), nullptr, 10));
     std::string q =
-        "SELECT map, position_x, position_y, position_z, orientation "
-        "FROM customs.treasure_chest WHERE id=" + std::to_string(id) + ";";
+        TreasureDatabase::Sql("SELECT map, position_x, position_y, position_z, orientation "
+                              "FROM customs.treasure_chest WHERE id=") + std::to_string(id) + ";";
     QueryResult qr = WorldDatabase.Query(q.c_str());
     if (!qr)
     {
