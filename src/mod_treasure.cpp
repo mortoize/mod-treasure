@@ -3,14 +3,18 @@
 #include "Config.h"
 #include "DatabaseEnv.h"
 #include "GameObject.h"
+#include "GameObjectAI.h"
 #include "GameTime.h"
 #include "Log.h"
 #include "Map.h"
 #include "ObjectMgr.h"
 #include "Player.h"
+#include "PoolMgr.h"
 #include "ScriptMgr.h"
 #include "StringFormat.h"
+#include "Transaction.h"
 #include "TreasureDatabase.h"
+#include "TreasureLifecycle.h"
 #include "World.h"
 #include "WorldSession.h"
 
@@ -18,6 +22,7 @@
 #include <cctype>
 #include <cmath>
 #include <ctime>
+#include <memory>
 #include <sstream>
 #include <unordered_map>
 #include <vector>
@@ -36,7 +41,6 @@ static constexpr uint32 TREASURE_LOOT_BASIC = 990200;
 static constexpr uint32 TREASURE_LOOT_RARE  = 990201;
 static constexpr uint32 TREASURE_LOOT_EPIC  = 990202;
 static constexpr uint8 GO_TYPE_CHEST = 3;
-static constexpr uint32 GO_JUST_DEACTIVATED_STATE = 3;
 enum class TreasureQuality : uint8 { BASIC = 1, RARE = 2, EPIC = 3 };
 
 /* -----------------------------
@@ -329,12 +333,13 @@ static void UpsertTemplate(uint32 entry, std::string const& name, uint32 display
        << entry << ", 3, " << displayId << ", '" << safeName << "', '', '', '', " << size << ", "
        << TreasureConf::lockId << ", " << lootEntry << ", "
        << TreasureConf::d3 << ", " << TreasureConf::d10 << ", "
-       << TreasureConf::d12 << ", " << TreasureConf::d15 << ", '', '', NULL) "
+       << TreasureConf::d12 << ", " << TreasureConf::d15 << ", '', 'TreasureChestPersistGO', NULL) "
        << "ON DUPLICATE KEY UPDATE "
        << "type=VALUES(type), displayId=VALUES(displayId), name=VALUES(name), "
        << "size=VALUES(size), "
        << "Data0=VALUES(Data0), Data1=VALUES(Data1), Data3=VALUES(Data3), "
-       << "Data10=VALUES(Data10), Data12=VALUES(Data12), Data15=VALUES(Data15);";
+       << "Data10=VALUES(Data10), Data12=VALUES(Data12), Data15=VALUES(Data15), "
+       << "ScriptName=VALUES(ScriptName);";
 
     WorldDatabase.Execute(ss.str().c_str());
 }
@@ -458,39 +463,72 @@ public:
  * GameObjectScript
  * ============================ */
 
+class TreasureChestAI final : public GameObjectAI
+{
+public:
+    explicit TreasureChestAI(GameObject* go) : GameObjectAI(go) { }
+
+    void Reset() override
+    {
+        _cycle.Reset();
+        if (auto const* data = me->GetGameObjectData())
+            _delay = std::max(data->spawntimesecs, 1);
+        me->SetRespawnDelay(_delay);
+    }
+
+    void OnStateChanged(uint32 state, Unit* /*unit*/) override
+    {
+        if (state != GO_ACTIVATED || !me->GetSpawnId() ||
+            !TreasureLifecycle::IsEntry(me->GetEntry()) || !_cycle.Claim(GameTime::GetGameTime().count(), _delay))
+            return;
+
+        // Persist before the loot response. A grid unload or restart may discard
+        // remaining loot, but may never give a fresh roll inside this cycle.
+        time_t deadline = time_t(_cycle.Deadline);
+        auto transaction = CharacterDatabase.BeginTransaction();
+        auto* statement = CharacterDatabase.GetPreparedStatement(CHAR_REP_GO_RESPAWN);
+        statement->SetData(0, me->GetSpawnId());
+        statement->SetData(1, uint32(deadline));
+        statement->SetData(2, me->GetMapId());
+        statement->SetData(3, me->GetInstanceId());
+        transaction->Append(statement);
+        auto persistence = CharacterDatabase.AsyncCommitTransaction(transaction);
+        if (!persistence.m_future.get())
+        {
+            me->loot.clear();
+            me->SetLootState(GO_JUST_DEACTIVATED);
+            LOG_ERROR("module", "Treasure: claim persistence failed for spawn {}; loot withheld", me->GetSpawnId());
+        }
+        me->GetMap()->SaveGORespawnTime(me->GetSpawnId(), deadline);
+    }
+
+    void UpdateAI(uint32 /*diff*/) override
+    {
+        if (!_cycle.Deadline)
+            return;
+        uint32 const remaining = _cycle.Remaining(GameTime::GetGameTime().count());
+        if (me->getLootState() == GO_JUST_DEACTIVATED)
+            me->SetRespawnDelay(remaining);
+        else if (!_cycle.Finalized && me->getLootState() == GO_READY && me->GetRespawnTime())
+        {
+            // Core has now consumed the loot. Keep the first-open deadline even
+            // when dynamic respawn scaling is enabled, then restore the base delay.
+            me->SetRespawnTime(remaining);
+            me->SetRespawnDelay(_delay);
+            _cycle.Finalized = true;
+        }
+    }
+
+private:
+    TreasureLifecycle::Cycle _cycle;
+    uint32 _delay = 1;
+};
+
 class TreasureChestPersistGO : public GameObjectScript
 {
 public:
-    TreasureChestPersistGO() : GameObjectScript("TreasureChestPersistGO") {}
-
-    void OnLootStateChanged(GameObject* go, uint32 state, Unit* unit) override
-    {
-        if (!TreasureConf::enable)
-            return;
-    
-        if (!go || state != GO_JUST_DEACTIVATED_STATE || go->GetGoType() != GO_TYPE_CHEST)
-            return;
-    
-        uint32 entry = go->GetEntry();
-        bool ours =
-            entry == TREASURE_ENTRY_BASIC_CS || entry == TREASURE_ENTRY_BASIC_EN ||
-            entry == TREASURE_ENTRY_RARE_CS  || entry == TREASURE_ENTRY_RARE_EN  ||
-            entry == TREASURE_ENTRY_EPIC_CS  || entry == TREASURE_ENTRY_EPIC_EN;
-    
-        if (!ours)
-            return;
-    
-        uint32 const delay = go->GetRespawnDelay();
-        if (delay == 0)
-            return;
-    
-        uint64 when = static_cast<uint64>(GameTime::GetGameTime().count()) + static_cast<uint64>(delay);
-        if (Map* map = go->GetMap())
-        {
-            time_t when_t = static_cast<time_t>(when);
-            map->SaveGORespawnTime(go->GetSpawnId(), when_t);
-        }
-    }
+    TreasureChestPersistGO() : GameObjectScript("TreasureChestPersistGO") { }
+    GameObjectAI* GetAI(GameObject* go) const override { return new TreasureChestAI(go); }
 };
 
 /* ============================
@@ -883,122 +921,54 @@ static bool Treasure_HandleAdd(ChatHandler* handler, char const* args)
     float z = plr->GetPositionZ();
     float o = plr->GetOrientation();
 
-    uint32 pGuidLow = plr->GetGUID().GetCounter();
-    uint32 now      = uint32(::time(nullptr));
-    std::ostringstream mss;
-    mss << "treasure-auto-" << pGuidLow << "-" << now;
-    std::string marker = mss.str();
-
+    if (!respawn || !plr->GetMap() || plr->GetMap()->Instanceable())
     {
-        std::ostringstream iq;
-        iq << "INSERT INTO `gameobject` "
-            "(`id`,`map`,`zoneId`,`areaId`,`spawnMask`,`phaseMask`,"
-            "`position_x`,`position_y`,`position_z`,`orientation`,"
-            "`rotation0`,`rotation1`,`rotation2`,`rotation3`,"
-            "`spawntimesecs`,`animprogress`,`state`,`ScriptName`,`VerifiedBuild`,`Comment`) "
-            "VALUES ("
-        << entry << ","
-        << map << "," << zone << "," << area << ","
-        << 1 << "," << 1 << ","
-        << x << "," << y << "," << z << "," << o << ","
-        << 0 << "," << 0 << "," << 0 << "," << 1 << ","
-        << int32(respawn) << "," << 0 << "," << 1 << ","
-        << "''" << ",NULL,"
-        << "'" << EscapeSQL(marker) << "');";
-        WorldDatabase.Execute(iq.str().c_str());
+        handler->SendSysMessage("Treasure: add requires an open-world map and a positive respawn delay.");
+        return false;
     }
 
-    uint32 guid = 0;
-    {
-        std::ostringstream sq;
-        sq << "SELECT `guid` FROM `gameobject` "
-            "WHERE `Comment`='" << EscapeSQL(marker) << "' "
-            "ORDER BY `guid` DESC LIMIT 1;";
-        if (QueryResult gqr = WorldDatabase.Query(sq.str().c_str()))
-            guid = (*gqr)[0].Get<uint32>();
-    }
-
-    if (!guid)
-    {
-        if (QueryResult gqr2 = WorldDatabase.Query("SELECT `guid` FROM `gameobject` ORDER BY `guid` DESC LIMIT 1;"))
-            guid = (*gqr2)[0].Get<uint32>();
-    }
-
-    {
-        std::ostringstream uq;
-        uq << "UPDATE `gameobject` SET `Comment`='"
-        << (TreasureConf::langCs ? "Treasure modul – auto" : "Treasure module – auto")
-        << "' WHERE `guid`=" << guid << " LIMIT 1;";
-        WorldDatabase.Execute(uq.str().c_str());
-    }
-
-    {
-        std::ostringstream cq;
-        cq << TreasureDatabase::Sql("INSERT INTO `customs`.`treasure_chest` "
-                                    "(`quality`,`guid`,`map`,`zoneId`,`areaId`,`position_x`,`position_y`,`position_z`,`orientation`,`respawnSecs`,`created_by`) VALUES (")
-        << uint32(q) << ","
-        << guid << ","
-        << map << "," << zone << "," << area << ","
-        << x << "," << y << "," << z << "," << o << ","
-        << int32(respawn) << ","
-        << handler->GetSession()->GetAccountId() << ");";
-        WorldDatabase.Execute(cq.str().c_str());
-    }
-
+    // Native cs_gobject.cpp creation/save/reload lifecycle (AzerothCore AUTHORS).
     Map* mapPtr = plr->GetMap();
-    if (mapPtr && guid != 0)
-    {
-        GameObject* ngo = new GameObject();
-    
-        float sinHalf = std::sin(o * 0.5f);
-        float cosHalf = std::cos(o * 0.5f);
-        G3D::Quat rot;
-        rot.x = 0.0f;
-        rot.y = 0.0f;
-        rot.z = sinHalf;
-        rot.w = cosHalf;
-    
-        uint32 phaseMask = plr->GetPhaseMask();
-    
-        if (!ngo->Create(guid, entry, mapPtr, phaseMask,
-                         x, y, z, o, rot,
-                         /*animprogress*/ 0,
-                         GO_STATE_READY, /*artKit*/ 0))
-        {
-            LOG_ERROR("module", "mod_treasure: Create() failed for guid={} entry={}", guid, entry);
-            handler->SendSysMessage(TreasureConf::langCs ? "Chyba: Create() selhalo." : "Error: Create() failed.");
-            delete ngo;
-        }
-        else
-        {
-            ngo->SetRespawnDelay(respawn);
-            ngo->SetRespawnTime(0);
-            ngo->SetGoState(GO_STATE_READY);
-    
-            if (!mapPtr->AddToMap(ngo))
-            {
-                LOG_ERROR("module", "mod_treasure: AddToMap() failed for guid={} entry={}", guid, entry);
-                handler->SendSysMessage(TreasureConf::langCs ? "Chyba: AddToMap() selhalo." : "Error: AddToMap() failed.");
-                delete ngo;
-            }
-            else
-            {
-                ngo->setActive(true);
-                ngo->SetPhaseMask(phaseMask, true);
-            }
-        }
-    }
-    else
-    {
-        handler->SendSysMessage(TreasureConf::langCs ? "Chyba: Map* neplatná nebo GUID=0." : "Error: invalid Map* or GUID=0.");
-    }
+    auto object = std::make_unique<GameObject>();
+    auto rotation = G3D::Quat::fromAxisAngleRotation(G3D::Vector3::unitZ(), o);
+    uint32 const phase = plr->GetPhaseMaskForSpawn();
+    if (!object->Create(mapPtr->GenerateLowGuid<HighGuid::GameObject>(), entry, mapPtr, phase,
+        x, y, z, o, rotation, 0, GO_STATE_READY))
+        return false;
 
-    std::ostringstream ok;
-    if (TreasureConf::langCs)
-        ok << "Přidána truhla (kvalita " << a << "), GUID " << guid << ". ID v customs přiřazeno automaticky.";
-    else
-        ok << "Chest added (quality " << a << "), GUID " << guid << ". Custom ID assigned automatically.";
-    handler->SendSysMessage(ok.str().c_str());
+    object->SetRespawnDelay(respawn);
+    auto transaction = WorldDatabase.BeginTransaction();
+    object->SaveToDB(map, 1 << mapPtr->GetSpawnMode(), phase, false, transaction);
+    uint32 const guid = object->GetSpawnId();
+    if (!guid)
+        return false;
+
+    transaction->Append("UPDATE gameobject SET zoneId={},areaId={},Comment='Treasure module - manual' WHERE guid={}",
+        zone, area, guid);
+    transaction->Append(TreasureDatabase::Sql(
+        "INSERT INTO customs.treasure_chest "
+        "(quality,guid,map,zoneId,areaId,position_x,position_y,position_z,orientation,respawnSecs,created_by) "
+        "VALUES ({},{},{},{},{},{},{},{},{},{},{})"),
+        uint32(q), guid, map, zone, area, x, y, z, o, respawn, handler->GetSession()->GetAccountId());
+    auto persistence = WorldDatabase.AsyncCommitTransaction(transaction);
+    if (!persistence.m_future.get())
+    {
+        sObjectMgr->DeleteGOData(guid);
+        handler->SendSysMessage("Treasure: database transaction failed; no chest was published.");
+        return false;
+    }
+    object.reset(new GameObject());
+    if (!object->LoadGameObjectFromDB(guid, mapPtr, true))
+    {
+        // The committed spawn is retained for safe retry/reload, never replaced
+        // with another spawn's GUID or falsely reported as successfully visible.
+        handler->SendSysMessage("Treasure: spawn saved, but map loading failed. Check logs before retrying.");
+        LOG_ERROR("module", "Treasure: committed spawn {} could not be loaded", guid);
+        return false;
+    }
+    object.release(); // Map owns the loaded instance.
+    sObjectMgr->AddGameobjectToGrid(guid, sObjectMgr->GetGameObjectData(guid));
+    handler->SendSysMessage(Acore::StringFormat("Chest added (quality {}), GUID {}. Custom ID assigned automatically.", a, guid));
 
     return true;
 }
@@ -1063,25 +1033,43 @@ static bool Treasure_HandleRemove(ChatHandler* handler, char const* args)
 
     uint32 id = uint32(std::strtoul(s.c_str(), nullptr, 10));
 
-    std::string sel = TreasureDatabase::Sql(
-        "SELECT guid FROM customs.treasure_chest WHERE id=") + std::to_string(id) + ";";
-    QueryResult qr = WorldDatabase.Query(sel.c_str());
-
-    uint32 guid = 0;
-    if (qr)
-        guid = (*qr)[0].Get<uint32>();
-
-    if (!guid)
+    auto result = WorldDatabase.Query(TreasureDatabase::Sql(
+        "SELECT c.guid,c.quality,c.map,c.position_x,c.position_y,c.position_z,g.id,g.map,"
+        "g.position_x,g.position_y,g.position_z FROM customs.treasure_chest c "
+        "LEFT JOIN gameobject g ON g.guid=c.guid WHERE c.id={}"), id);
+    if (!result)
     {
-        handler->SendSysMessage(TreasureConf::langCs ? "Nenalezeno." : "Not found.");
-        return true;
+        handler->SendSysMessage("Treasure: custom ID not found.");
+        return false;
     }
-
-    std::string delGo   = "DELETE FROM gameobject WHERE guid=" + std::to_string(guid) + ";";
-    std::string delCust = TreasureDatabase::Sql(
-        "DELETE FROM customs.treasure_chest WHERE id=") + std::to_string(id) + ";";
-    WorldDatabase.Execute(delGo.c_str());
-    WorldDatabase.Execute(delCust.c_str());
+    auto* fields = result->Fetch();
+    uint32 const guid = fields[0].Get<uint32>();
+    uint32 const entry = fields[6].Get<uint32>();
+    bool matches = TreasureLifecycle::IsEntry(entry) &&
+        (entry % 10 + 1 == fields[1].Get<uint32>()) && fields[2].Get<uint32>() == fields[7].Get<uint32>();
+    for (uint8 i = 0; i < 3; ++i)
+        matches = matches && std::abs(fields[3 + i].Get<float>() - fields[8 + i].Get<float>()) < 0.01f;
+    auto* object = handler->GetObjectFromPlayerMapByDbGuid(guid);
+    if (!matches || !object || object->GetEntry() != entry || sPoolMgr->IsPartOfAPool<GameObject>(guid))
+    {
+        handler->SendSysMessage("Treasure: refused removal. Spawn must match its custom record, be loaded on your map, and not belong to a managed pool.");
+        return false;
+    }
+    auto transaction = WorldDatabase.BeginTransaction();
+    transaction->Append("DELETE FROM gameobject WHERE guid={} AND id={}", guid, entry);
+    transaction->Append("DELETE FROM gameobject_addon WHERE guid={}", guid);
+    transaction->Append("DELETE FROM game_event_gameobject WHERE guid={}", guid);
+    transaction->Append(TreasureDatabase::Sql("DELETE FROM customs.treasure_chest WHERE id={} AND guid={}"), id, guid);
+    auto persistence = WorldDatabase.AsyncCommitTransaction(transaction);
+    if (!persistence.m_future.get())
+    {
+        handler->SendSysMessage("Treasure: removal transaction failed; chest retained.");
+        return false;
+    }
+    sObjectMgr->RemoveGameobjectFromGrid(guid, object->GetGameObjectData());
+    object->SetRespawnTime(0);
+    object->DeleteFromDB();
+    object->Delete();
 
     std::ostringstream msg;
     if (TreasureConf::langCs)
