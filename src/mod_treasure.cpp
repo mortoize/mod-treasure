@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <ctime>
 #include <memory>
@@ -1031,7 +1032,13 @@ static bool Treasure_HandleRemove(ChatHandler* handler, char const* args)
         return true;
     }
 
-    uint32 id = uint32(std::strtoul(s.c_str(), nullptr, 10));
+    uint32 id = 0;
+    auto const parsed = std::from_chars(s.data(), s.data() + s.size(), id);
+    if (parsed.ec != std::errc{} || parsed.ptr != s.data() + s.size() || !id)
+    {
+        handler->SendSysMessage("Treasure: invalid custom ID.");
+        return false;
+    }
 
     auto result = WorldDatabase.Query(TreasureDatabase::Sql(
         "SELECT c.guid,c.quality,c.map,c.position_x,c.position_y,c.position_z,g.id,g.map,"
@@ -1044,6 +1051,11 @@ static bool Treasure_HandleRemove(ChatHandler* handler, char const* args)
     }
     auto* fields = result->Fetch();
     uint32 const guid = fields[0].Get<uint32>();
+    if (fields[6].IsNull())
+    {
+        handler->SendSysMessage("Treasure: referenced world spawn is missing; removal refused.");
+        return false;
+    }
     uint32 const entry = fields[6].Get<uint32>();
     bool matches = TreasureLifecycle::IsEntry(entry) &&
         (entry % 10 + 1 == fields[1].Get<uint32>()) && fields[2].Get<uint32>() == fields[7].Get<uint32>();
