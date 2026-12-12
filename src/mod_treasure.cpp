@@ -1080,8 +1080,8 @@ static bool Treasure_HandleRemove(ChatHandler* handler, char const* args)
     }
     sObjectMgr->RemoveGameobjectFromGrid(guid, object->GetGameObjectData());
     object->SetRespawnTime(0);
-    object->DeleteFromDB();
     object->Delete();
+    object->DeleteFromDB();
 
     std::ostringstream msg;
     if (TreasureConf::langCs)
