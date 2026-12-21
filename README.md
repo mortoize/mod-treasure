@@ -1,53 +1,55 @@
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/branding/logo-dark.png">
+  <img src="docs/branding/logo-light.png" alt="Mortoize Treasure" width="720">
+</picture>
+
 # Treasure
 
-AzerothCore modul, který přidává tři typy truhel s možností plně upravitelného lootu a pohodlné správy pomocí příkazů. Stačí je rozmístit do světa a nechat hráče vydat se na lov pokladů.
+**Persistent treasure chests, realm storage and bounded loot cycles.**
 
-An AzerothCore module that introduces three types of treasure chests with fully customizable loot and convenient management through ingame commands. Simply place the chests in the world and let your players begin their treasure hunt.
+[![WotLK](https://img.shields.io/badge/WotLK-3.3.5a-d7b56d)](docs/README.md)
+[![Release](https://img.shields.io/github/v/release/mortoize/mod-treasure?include_prereleases&label=release)](https://github.com/mortoize/mod-treasure/releases)
+[![Issues](https://img.shields.io/github/issues/mortoize/mod-treasure)](https://github.com/mortoize/mod-treasure/issues)
+[![Support](https://img.shields.io/badge/Buy_Me_a_Coffee-support-76b8e7)](https://buymeacoffee.com/mortoize)
 
----
+[Documentation](docs/README.md) · [Releases](https://github.com/mortoize/mod-treasure/releases) · [Changelog](CHANGELOG.md) · [Support](SUPPORT.md)
 
-🌍 Vyber jazyk / Choose language:
-- [Čeština](https://github.com/BeardBear33/mod-treasure/blob/main/README_CS.md)
-- [English](https://github.com/BeardBear33/mod-treasure/blob/main/README_EN.md)
+</div>
 
-> ⚠️ **Upozornění (CZ):**  
-> Před použitím tohoto modulu si **důkladně** přečti soubor [README_CS.md](https://github.com/BeardBear33/mod-treasure/blob/main/README_CS.md).  
-> Obsahuje zásadní informace o fungování a omezeních modulu.  
+## Features
 
-> ⚠️ **Notice (EN):**  
-> Before applying this module, make sure to **carefully** read [README_EN.md](https://github.com/BeardBear33/mod-treasure/blob/main/README_EN.md).  
-> It contains important information about the module’s behavior and limitations.  
+- Configurable treasure chests and per-realm custom storage.
+- Persistent manual spawns and saved loot-cycle deadlines without repeated rolls.
 
-----------------------------------------------------------------------------------------------------------------
+## Quick start
 
-🔧 Tento modul je primárně vyvíjen a testován na Ubuntu v kombinaci s:  
-[AzerothCore WotLK (Playerbot branch)](https://github.com/liyunfan1223/azerothcore-wotlk/tree/Playerbot)
+Use the paired source set from **mortoize/wotlk-deployment**. Review the current guide and configuration before enabling the component.
 
-[mod-playerbots (master branch)](https://github.com/liyunfan1223/mod-playerbots)
+[README_EN.md](README_EN.md) · [README_CS.md](README_CS.md)
 
-🔧 This module is primarily developed and tested on Ubuntu using:  
-[AzerothCore WotLK (Playerbot branch)](https://github.com/liyunfan1223/azerothcore-wotlk/tree/Playerbot)
+The supported complete build targets Linux/amd64 and original WoW 3.3.5a. Module availability in the binary
+and runtime enablement are separate; review each component's configuration and migration guide.
 
-[mod-playerbots (master branch)](https://github.com/liyunfan1223/mod-playerbots)
+## Maintenance and validation
 
-----------------------------------------------------------------------------------------------------------------
+Independently maintained by **Mortoize**. [Maintenance policy](MAINTENANCE.md) defines own-base integration,
+upstream tracking and the complete Deployment verification gate. Upstream PRs are forbidden.
+Release status and acceptance limits are recorded with each version. The release badge reports GitHub metadata,
+not an unexecuted CI or game-client test. [Contributing](CONTRIBUTING.md) explains the checks.
 
-## License
-This module is licensed under the [GNU Affero General Public License v3.0](https://github.com/BeardBear33/mod-treasure/blob/main/LICENSE).
+<details>
+<summary>For developers</summary>
 
-## Persistent manual spawns and loot cycles
+Native sources and existing tests remain in their component directories. Shared policy/artwork checks run with
+`python3 scripts/check_repository.py`. Full companion compilation and Docker validation run through WotLK Deployment.
+See [documentation](docs/README.md), [changelog](CHANGELOG.md) and [visual identity](docs/branding/README.md).
 
-Manual addition uses the native gameobject create/save/reload lifecycle and a caller-owned world transaction.
-The spawn and realm custom record commit together before the object is published. There is no latest-GUID
-fallback. Add is restricted to open-world maps and positive cooldowns. A failed map load is reported explicitly;
-the committed record remains available for safe reload/inspection rather than creating a duplicate.
+</details>
 
-The six Treasure templates bind `TreasureChestPersistGO`. First activation durably records one cooldown
-before returning loot. Partial reopening retains the same deadline; full looting consumes the chest. Unload or
-restart can discard unclaimed loot but cannot start a fresh roll within the saved cooldown. Native respawn
-starts the next cycle. Loot probabilities and reward lists are unchanged.
+## Credits and support
 
-Removal requires a matching Treasure entry, quality, map and position, a loaded object on the operator's map,
-and no managed-pool membership. It commits data removal before cleaning runtime/cache/respawn state.
-A mismatched custom record is refused; unrelated world objects must never be removed through this command.
-The create/save/reload sequence follows AzerothCore `cs_gobject.cpp` (AzerothCore AUTHORS, GPL-2.0-or-later).
+Derived from [BeardBear33/mod-treasure](https://github.com/BeardBear33/mod-treasure); its authors and earlier project lineage retain their credits. See [credits](CREDITS.md) and the original licence files in this repository.
+Report reproducible problems through [own Issues](https://github.com/mortoize/mod-treasure/issues); follow [security reporting](SECURITY.md) for sensitive data.
+[Buy Me a Coffee](https://buymeacoffee.com/mortoize) supports development; donations are optional.
